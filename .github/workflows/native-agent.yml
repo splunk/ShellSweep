@@ -1,0 +1,101 @@
+name: Native agent POC
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['ShellSweepX/agent/**', 'ShellSweepX/native_metadata.py', 'ShellSweepX/native_content.py', 'ShellSweepX/native_download.py', 'ShellSweepX/test_native_download.py', 'ShellSweepX/test_native_metadata.py', 'ShellSweepX/test_native_content.py', 'ShellSweepX/run.py', 'ShellSweepX/templates/dashboard.html', '.github/workflows/native-agent.yml', '.github/workflows/shellsweepx-container.yml']
+  push:
+    paths: ['ShellSweepX/agent/**', 'ShellSweepX/native_metadata.py', 'ShellSweepX/native_content.py', 'ShellSweepX/native_download.py', 'ShellSweepX/test_native_download.py', 'ShellSweepX/test_native_metadata.py', 'ShellSweepX/test_native_content.py', 'ShellSweepX/run.py', 'ShellSweepX/templates/dashboard.html', '.github/workflows/native-agent.yml', '.github/workflows/shellsweepx-container.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: ShellSweepX/agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - run: go vet ./...
+      - run: go test -v ./...
+      - run: go build .
+  cross-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [windows, linux, darwin]
+        arch: [amd64, arm64]
+    defaults:
+      run:
+        working-directory: ShellSweepX/agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Build preview binary and checksum
+        run: |
+          set -e
+          mkdir -p dist
+          binary=shellsweep-agent
+          if [ "$GOOS" = windows ]; then binary="$binary.exe"; fi
+          go build -trimpath -o "dist/$binary" .
+          (cd dist && sha256sum "$binary" > SHA256SUMS.txt)
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+      - name: Upload unsigned preview build
+        uses: actions/upload-artifact@v4
+        with:
+          name: shellsweep-agent-${{ matrix.os }}-${{ matrix.arch }}
+          path: ShellSweepX/agent/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  metadata-contract:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ShellSweepX
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m unittest -v test_native_metadata test_native_content test_native_download
+
+  package-download-bundle:
+    runs-on: ubuntu-latest
+    needs: cross-build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shellsweep-agent-*
+          path: staging
+          merge-multiple: false
+      - name: Verify checksums and prepare immutable server bundle
+        run: python3 ShellSweepX/agent/package_agent_artifacts.py --source staging --output download-bundle --version "0.1.0-poc.${GITHUB_SHA:0:12}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-agent-download-bundle
+          path: download-bundle/
+          if-no-files-found: error
+          retention-days: 7

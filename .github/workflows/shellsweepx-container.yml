@@ -1,0 +1,89 @@
+name: ShellSweepX container smoke
+on:
+  push:
+    paths:
+      - 'ShellSweepX/Dockerfile'
+      - 'ShellSweepX/.dockerignore'
+      - 'ShellSweepX/test_container_smoke.py'
+      - 'ShellSweepX/ai_analysis.py'
+      - 'ShellSweepX/test_legacy_api.py'
+      - 'ShellSweepX/test_astro_ui.py'
+      - 'ShellSweepX/ui/**'
+      - 'ShellSweepX/migration/**'
+      - 'ShellSweepX/test_native_binary_e2e.py'
+      - 'ShellSweepX/agent/**'
+      - 'ShellSweepX/run.py'
+      - 'ShellSweepX/native_metadata.py'
+      - 'ShellSweepX/native_content.py'
+      - 'ShellSweepX/native_download.py'
+      - 'ShellSweepX/test_native_download.py'
+      - 'ShellSweepX/templates/**'
+      - 'ShellSweepX/requirements*.txt'
+      - '.github/workflows/shellsweepx-container.yml'
+      - '.github/workflows/native-agent.yml'
+  pull_request:
+    paths:
+      - 'ShellSweepX/Dockerfile'
+      - 'ShellSweepX/.dockerignore'
+      - 'ShellSweepX/test_container_smoke.py'
+      - 'ShellSweepX/ai_analysis.py'
+      - 'ShellSweepX/test_legacy_api.py'
+      - 'ShellSweepX/test_astro_ui.py'
+      - 'ShellSweepX/ui/**'
+      - 'ShellSweepX/migration/**'
+      - 'ShellSweepX/test_native_binary_e2e.py'
+      - 'ShellSweepX/agent/**'
+      - 'ShellSweepX/run.py'
+      - 'ShellSweepX/native_metadata.py'
+      - 'ShellSweepX/native_content.py'
+      - 'ShellSweepX/native_download.py'
+      - 'ShellSweepX/test_native_download.py'
+      - 'ShellSweepX/templates/**'
+      - 'ShellSweepX/requirements*.txt'
+      - '.github/workflows/shellsweepx-container.yml'
+      - '.github/workflows/native-agent.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  container:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Build native Linux agent for isolated integration
+        working-directory: ShellSweepX/agent
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/shellsweep-agent" .
+      - name: Build hash-verified container
+        run: docker build -t shellsweepx-ci:local ShellSweepX
+      - name: Verify runtime imports and non-root working directory
+        run: |
+          docker run --rm --network none --entrypoint python shellsweepx-ci:local -c 'import os, pathlib, tempfile, sqlite3, fastapi, uvicorn, yaml, joblib, sklearn, numpy, pandas, yara, cryptography, openai, anthropic; assert os.getuid() != 0; assert pathlib.Path.cwd() == pathlib.Path("/app"); f = tempfile.NamedTemporaryFile(dir="/app"); f.write(b"synthetic fixture"); f.close(); sqlite3.connect(":memory:").close(); print("Runtime imports and non-root writes OK")'
+          docker run --rm --network none --entrypoint python shellsweepx-ci:local -m pip check
+
+      - name: Verify actual packaged original model and server prediction
+        run: docker run --rm --network none --entrypoint python shellsweepx-ci:local -m migration.test_packaged_original
+
+      - name: Verify server startup and routes with synthetic fixture and stub model
+        run: docker run --rm --network none --entrypoint python shellsweepx-ci:local -m unittest -v test_container_smoke
+
+      - name: Verify baked Astro UI, static assets and aggregate APIs (no Node runtime)
+        run: |
+          docker run --rm --network none --entrypoint python shellsweepx-ci:local -c 'import os,pathlib,shutil; assert os.getuid()!=0; assert shutil.which("node") is None; assert shutil.which("npm") is None; assert pathlib.Path("/app/ui/dist/index.html").is_file(); assert not pathlib.Path("/app/ui/node_modules").exists(); print("Baked Astro assets verified; no Node runtime")'
+          docker run --rm --network none --entrypoint python shellsweepx-ci:local -m unittest -v test_astro_ui
+
+      - name: Verify legacy provider SDK requests and YARA CRUD offline
+        run: docker run --rm --network none --entrypoint python shellsweepx-ci:local -m unittest -v test_legacy_api
+
+      - name: Native Go to server end-to-end HTTPS integration
+        run: docker run --rm --network none -v "$RUNNER_TEMP/shellsweep-agent:/tmp/shellsweep-agent:ro" -e SHELLSWEEP_TEST_AGENT_BINARY=/tmp/shellsweep-agent --entrypoint python shellsweepx-ci:local -m unittest -v test_native_binary_e2e

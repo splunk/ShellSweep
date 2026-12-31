@@ -1,0 +1,24 @@
+---
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import Workspace from '../../layouts/Workspace.astro';
+const pages=[
+ {key:'analysis',title:'Analysis',order:'02',subtitle:'Analyze selected files, search stored evidence, and explicitly review results and YARA matches.'},
+ {key:'agents',title:'Agents',order:'03',subtitle:'Inspect endpoint check-ins, existing download options, and the agent scan configuration.'},
+ {key:'settings',title:'Settings',order:'04',subtitle:'Manage local analysis settings and YARA rules. Provider requests remain explicit.'},
+];
+export function getStaticPaths(){return ['analysis','agents','settings'].map(name=>({params:{name}}));}
+const page=pages.find(p=>p.key===Astro.params.name);
+if(!page)throw new Error('Unknown workspace page');
+const source=readFileSync(resolve(process.cwd(),'../templates',page.key+'.html'),'utf8');
+// Reuse existing server controls and client scripts; no new sensitive APIs or duplicate actions.
+const main=source.match(/<main>([\s\S]*?)<\/main>/);
+if(!main)throw new Error('Missing legacy main region: '+page.key);
+const content=main[1].replace(/^\s*<h1>[^<]*<\/h1>/,'');
+const scripts=source.match(/<script(?:\s[^>]*)?>[\s\S]*?<\/script>/g)||[];
+if(!scripts.length)throw new Error('Missing legacy scripts: '+page.key);
+---
+<Workspace {...page}>
+ <Fragment set:html={content}/>
+ <Fragment slot="scripts" set:html={scripts.join('\n')}/>
+</Workspace>

@@ -1,0 +1,29 @@
+name: Astro console static review
+on:
+  push:
+    paths: ['ShellSweepX/ui/**','ShellSweepX/test_astro_ui.py','ShellSweepX/run.py','ShellSweepX/.dockerignore','.github/workflows/astro-ui.yml']
+  pull_request:
+    paths: ['ShellSweepX/ui/**','ShellSweepX/test_astro_ui.py','ShellSweepX/run.py','ShellSweepX/.dockerignore','.github/workflows/astro-ui.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ShellSweepX/ui/package-lock.json
+      - run: npm ci --prefix ShellSweepX/ui
+      - run: npm run build --prefix ShellSweepX/ui
+      - run: npm run verify --prefix ShellSweepX/ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shellsweep-astro-static-review
+          path: ShellSweepX/ui/dist/

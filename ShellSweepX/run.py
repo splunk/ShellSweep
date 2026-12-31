@@ -10,7 +10,6 @@ import os
 import joblib
 import hashlib
 import sqlite3
-from openai import OpenAI
 import math
 import requests
 from typing import List
@@ -19,7 +18,6 @@ import yara
 from pathlib import Path
 import cryptography
 import yaml
-from anthropic import Anthropic
 import base64
 import logging
 import json
@@ -30,6 +28,10 @@ from sqlite3 import Connection
 from fastapi import WebSocket
 from fastapi.websockets import WebSocketDisconnect
 import re
+import native_metadata
+import native_content
+import native_download
+from ai_analysis import analyze_with_gpt, analyze_with_claude, chunk_content, AIAnalysisError, AIInputError
 
 DB_POOL = sqlite3.connect("shell_sweep_ml.db", check_same_thread=False)
 
@@ -79,7 +81,22 @@ def init_db():
 app = FastAPI()
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
+# Astro-built server templates retain the original Jinja forms and same-origin actions.
+# They are never served by the public static mount. Classic templates remain the fallback.
+astro_root = Path(__file__).resolve().parent / "ui"
+astro_dist = astro_root / "dist"
+astro_templates = astro_root / "server-templates"
+astro_views = ("analysis.html", "agents.html", "settings.html")
+
+
+def workspace_template_dirs(root=astro_root):
+    generated = root / "server-templates"
+    if (root / "dist" / "index.html").is_file() and all((generated / view).is_file() for view in astro_views):
+        return [str(generated), "templates"]
+    return "templates"
+
+
+templates = Jinja2Templates(directory=workspace_template_dirs())
 
 SECRET_KEY_FILE = "secret.key"
 
@@ -127,13 +144,9 @@ def save_settings(settings: Settings):
     encrypted_data = cipher_suite.encrypt(json.dumps(settings_dict).encode())
     with open("settings.json", "wb") as f:
         f.write(encrypted_data)
-    for filename, content in settings.yara_rules.items():
-        save_yara_rule(filename, content)
 
-
-def save_yara_rule(filename, content):
-    rule_path = YARA_RULES_DIR / filename
-    rule_path.write_text(content)
+    # Rule files are saved separately by the rule-management routes; do not
+    # rewrite the loaded metadata dictionaries as rule source.
 
 
 @app.get("/")
@@ -143,6 +156,7 @@ async def read_root(request: Request):
 
         c.execute("SELECT COUNT(*) FROM findings")
         files_scanned = c.fetchone()[0]
+        metadata_candidates = native_metadata.count_metadata(conn)
 
         c.execute("SELECT COUNT(*) FROM findings WHERE result = 'Webshell detected'")
         webshells_detected = c.fetchone()[0]
@@ -180,11 +194,13 @@ async def read_root(request: Request):
     recent_agent_count = get_active_agent_count()
 
     return templates.TemplateResponse(
-        "dashboard.html",
-        {
+        request=request,
+        name="dashboard.html",
+        context={
             "request": request,
             "webshells_detected": webshells_detected,
             "files_scanned": files_scanned,
+            "metadata_candidates": metadata_candidates,
             "detection_rate": f"{detection_rate:.2f}",
             "recent_agent_count": recent_agent_count,
             "recent_detections": recent_detections,
@@ -197,7 +213,9 @@ async def read_root(request: Request):
 async def agents_page(request: Request):
     settings = load_settings()
     return templates.TemplateResponse(
-        "agents.html", {"request": request, "settings": settings}
+        request=request,
+        name="agents.html",
+        context={"request": request, "settings": settings}
     )
 
 
@@ -207,8 +225,9 @@ async def settings_page(request: Request):
     yara_rules = load_yara_rules()
     message = request.query_params.get("message")
     return templates.TemplateResponse(
-        "settings.html",
-        {
+        request=request,
+        name="settings.html",
+        context={
             "request": request,
             "settings": settings,
             "yara_rules": yara_rules,
@@ -385,12 +404,12 @@ def predict_file_content(file_content):
 def calculate_entropy(content):
     if not content:
         return 0
-    entropy = 0
-    for x in range(256):
-        p_x = float(content.count(chr(x))) / len(content)
-        if p_x > 0:
-            entropy += -p_x * math.log(p_x, 2)
-    return entropy
+    frequencies = {}
+    for character in content:
+        frequencies[character] = frequencies.get(character, 0) + 1
+    total = len(content)
+    return -sum((count / total) * math.log2(count / total)
+                for count in frequencies.values())
 
 
 def calculate_std_dev(values):
@@ -412,11 +431,12 @@ def yara_scan(file_content, rules):
                 if rule_matches:
                     matches.extend([match.rule for match in rule_matches])
             except yara.Error as e:
-                errors.append(f"Error in rule '{rule_name}': {str(e)}")
+                errors.append(rule_name)
 
     if errors:
-        return [f"YARA compilation errors: {'; '.join(errors)}"]
-    return matches
+        # Errors must not be persisted as if they were rule hits.
+        raise RuntimeError("One or more enabled YARA rules failed to scan.")
+    return sorted(set(matches))
 
 
 @app.post("/upload")
@@ -450,7 +470,7 @@ async def upload_files(files: List[UploadFile] = File(...)):
 
 @app.get("/analysis")
 async def analysis_page(request: Request):
-    return templates.TemplateResponse("analysis.html", {"request": request})
+    return templates.TemplateResponse(request=request, name="analysis.html", context={"request": request})
 
 
 @app.get("/search")
@@ -514,8 +534,80 @@ def get_active_agent_count():
     return count
 
 
+async def native_agent_request(request, *, results):
+    # Size limit before parsing; no content or model code enters this path.
+    try:
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > native_metadata.MAX_BODY:
+                raise native_metadata.ProtocolError(413, "Native payload too large")
+            body.extend(chunk)
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeError):
+            raise native_metadata.ProtocolError(400, "Invalid JSON")
+        return JSONResponse(native_metadata.handle(
+            "shell_sweep_ml.db", data, request.headers.get("authorization"),
+            results=results,
+        ))
+    except native_metadata.ProtocolError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    except sqlite3.Error:
+        raise HTTPException(status_code=503, detail="Native storage unavailable")
+
+
+def analyze_reviewed_content(text):
+    # Reuse the existing server-side classification, text heuristics and
+    # locally enabled YARA. Never invoke VT or AI services here.
+    _, verdict = predict_file_content(text)
+    settings = load_settings()
+    matches = yara_scan(text, settings.yara_rules) if settings.yara_enabled and settings.yara_rules else []
+    return verdict, calculate_entropy(text), calculate_std_dev([ord(c) for c in text]), ",".join(matches)
+
+
+async def native_content_request(request):
+    try:
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > native_content.MAX_BODY:
+                raise native_metadata.ProtocolError(413, "Reviewed content payload too large")
+            body.extend(chunk)
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeError):
+            raise native_metadata.ProtocolError(400, "Invalid JSON")
+        return JSONResponse(native_content.handle(
+            "shell_sweep_ml.db", data, request.headers.get("authorization"),
+            analyze_reviewed_content,
+        ))
+    except native_metadata.ProtocolError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    except Exception:
+        # Do not log content, credentials, or potentially sensitive errors.
+        raise HTTPException(status_code=503, detail="Reviewed content analysis unavailable")
+
+
+def require_legacy_identity(data):
+    # The native namespace is exclusively authenticated. Other legacy IDs
+    # retain their preexisting behavior.
+    if isinstance(data, dict) and isinstance(data.get("agent_id"), str) and data["agent_id"].startswith("native-"):
+        raise HTTPException(status_code=401, detail="Native authentication required")
+
+
 @app.post("/api/agent_checkin")
-async def agent_checkin(agent_data: dict):
+async def agent_checkin(request: Request):
+    mode = request.headers.get(native_metadata.HEADER)
+    if mode == native_metadata.MODE:
+        return await native_agent_request(request, results=False)
+    if mode is not None:
+        raise HTTPException(status_code=400, detail="Unsupported native protocol")
+    try:
+        agent_data = await request.json()
+    except (ValueError, UnicodeError):
+        raise HTTPException(status_code=422, detail="Invalid check-in JSON")
+    if not isinstance(agent_data, dict):
+        raise HTTPException(status_code=422, detail="Expected check-in JSON object")
+    require_legacy_identity(agent_data)
     try:
         agent_id = agent_data["agent_id"]
         computer_name = agent_data["computer_name"]
@@ -535,10 +627,26 @@ async def get_agent_list():
 init_db()
 
 
+def yara_rule_path(filename, *, add_extension=False):
+    if not isinstance(filename, str) or not filename or len(filename)>240:
+        raise ValueError("Invalid YARA rule filename.")
+    if add_extension and not filename.endswith(".yar"):
+        filename += ".yar"
+    if not filename.endswith(".yar") or filename in (".", "..") or any(ch in filename for ch in ("/", "\\", ":", "\x00")):
+        raise ValueError("YARA rules must use a local .yar filename.")
+    path = YARA_RULES_DIR / filename
+    if path.is_symlink() or path.resolve().parent != YARA_RULES_DIR.resolve():
+        raise ValueError("YARA rules must remain in the configured rule directory.")
+    return path
+
+
 def load_yara_rules():
     rules = {}
     for rule_file in YARA_RULES_DIR.glob("*.yar"):
-        content = rule_file.read_text()
+        try:
+            content = yara_rule_path(rule_file.name).read_text()
+        except (OSError, ValueError, UnicodeError):
+            continue
         try:
             yara.compile(source=content)
             is_valid = True
@@ -564,6 +672,26 @@ def yara_scan(file_content, rules):
     if errors:
         return [f"YARA compilation errors: {'; '.join(errors)}"]
     return matches
+
+
+@app.get("/api/agent_download/{version}/{platform}/{architecture}")
+def download_native_agent(request: Request, version: str, platform: str, architecture: str):
+    try:
+        filename, digest, data = native_download.get_artifact(
+            version, platform, architecture, request.headers.get("authorization"),
+        )
+    except native_download.DownloadError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-ShellSweep-SHA256": digest,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @app.get("/api/agent_config")
@@ -601,8 +729,16 @@ async def save_agent_config(request: Request):
 
 @app.post("/api/agent_results")
 async def receive_agent_results(request: Request):
+    mode = request.headers.get(native_metadata.HEADER)
+    if mode == native_content.MODE:
+        return await native_content_request(request)
+    if mode == native_metadata.MODE:
+        return await native_agent_request(request, results=True)
+    if mode is not None:
+        raise HTTPException(status_code=400, detail="Unsupported native protocol")
     try:
         data = await request.json()
+        require_legacy_identity(data)
         agent_id = data["agent_id"]
         computer_name = data["computer_name"]
         results = data["results"]
@@ -636,6 +772,8 @@ async def receive_agent_results(request: Request):
 
         update_agent_checkin(agent_id, computer_name)
         return JSONResponse({"message": "Results received and processed successfully"})
+    except HTTPException:
+        raise
     except Exception as e:
         logging.error(f"Error processing agent results: {str(e)}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -660,7 +798,7 @@ async def scan_database_with_yara():
     with get_db_connection() as conn:
         c = conn.cursor()
         c.execute(
-            "SELECT id, content FROM findings WHERE yara_matches IS NULL OR yara_matches = ''"
+            "SELECT id, content FROM findings WHERE content IS NOT NULL"
         )
         findings = c.fetchall()
 
@@ -669,17 +807,16 @@ async def scan_database_with_yara():
         for finding_id, content in findings:
             try:
                 yara_matches = yara_scan(content, valid_rules)
-                if yara_matches:
-                    c.execute(
-                        "UPDATE findings SET yara_matches = ? WHERE id = ?",
-                        (",".join(yara_matches), finding_id),
-                    )
-                    updated_count += 1
+                c.execute(
+                    "UPDATE findings SET yara_matches = ? WHERE id = ?",
+                    (",".join(yara_matches), finding_id),
+                )
+                updated_count += 1
             except Exception as e:
                 errors.append(f"Error processing finding {finding_id}: {str(e)}")
 
     log_message = (
-        f"YARA scan complete. Updated {updated_count} findings with YARA matches."
+        f"YARA scan complete. Updated YARA results for {updated_count} findings."
     )
     if errors:
         log_message += f" Errors encountered: {'; '.join(errors)}"
@@ -688,74 +825,29 @@ async def scan_database_with_yara():
 
 
 @app.post("/triage_with_ai")
-async def triage_with_ai(sha256: str = Form(...)):
+def triage_with_ai(sha256: str = Form(...)):
     settings = load_settings()
     with get_db_connection() as conn:
-        c = conn.cursor()
-        c.execute("SELECT content FROM findings WHERE sha256 = ?", (sha256,))
-        content = c.fetchone()
-
+        content = conn.execute("SELECT content FROM findings WHERE sha256 = ?", (sha256,)).fetchone()
     if not content:
         return JSONResponse({"error": "File not found"}, status_code=404)
-
-    content = content[0]
-    chunks = chunk_content(content)
-
-    if settings.gpt_api_key:
-        analysis = analyze_with_gpt(chunks, settings.gpt_api_key, settings.ai_prompt)
-    elif settings.claude_api_key:
-        analysis = analyze_with_claude(
-            chunks, settings.claude_api_key, settings.ai_prompt
-        )
-    else:
+    if not settings.gpt_api_key and not settings.claude_api_key:
         return JSONResponse({"error": "No AI API key configured"}, status_code=400)
-
+    try:
+        chunks = chunk_content(content[0])
+        if settings.gpt_api_key:
+            analysis = analyze_with_gpt(chunks, settings.gpt_api_key, settings.ai_prompt)
+        else:
+            analysis = analyze_with_claude(chunks, settings.claude_api_key, settings.ai_prompt)
+    except AIInputError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except AIAnalysisError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
     current_time = datetime.now().isoformat()
     with get_db_connection() as conn:
-        c = conn.cursor()
-        c.execute(
-            "UPDATE findings SET analysis = ?, last_analyzed_timestamp = ? WHERE sha256 = ?",
-            (analysis, current_time, sha256),
-        )
-
+        conn.execute("UPDATE findings SET analysis = ?, last_analyzed_timestamp = ? WHERE sha256 = ?",
+                     (analysis, current_time, sha256))
     return JSONResponse({"analysis": analysis})
-
-
-def chunk_content(content, chunk_size=4000):
-    return [content[i : i + chunk_size] for i in range(0, len(content), chunk_size)]
-
-
-def analyze_with_gpt(chunks, api_key, prompt):
-    client = OpenAI(api_key=api_key)
-    full_analysis = ""
-    for chunk in chunks:
-        response = client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": chunk},
-            ],
-        )
-        full_analysis += response.choices[0].message.content + "\n\n"
-    return full_analysis.strip()
-
-
-def analyze_with_claude(chunks, api_key, prompt):
-    client = Anthropic(api_key=api_key)
-    full_analysis = ""
-    for chunk in chunks:
-        response = client.messages.create(
-            model="claude-3-5-sonnet-20240620",
-            max_tokens=1000,
-            messages=[
-                {
-                    "role": "user",
-                    "content": f"{prompt}\n\nHere's the code chunk:\n{chunk}",
-                }
-            ],
-        )
-        full_analysis += response.content[0].text + "\n\n"
-    return full_analysis.strip()
 
 
 def log_event(event_type, data):
@@ -779,10 +871,10 @@ async def add_yara_rule(request: Request):
         filename = data["filename"]
         content = data["content"]
 
-        if not filename.endswith(".yar"):
-            filename += ".yar"
-
-        file_path = YARA_RULES_DIR / filename
+        try:
+            file_path = yara_rule_path(filename, add_extension=True)
+        except ValueError as exc:
+            return JSONResponse({"message": str(exc)}, status_code=400)
 
         if file_path.exists():
             return JSONResponse(
@@ -810,7 +902,10 @@ async def update_yara_rule(request: Request):
         filename = data["filename"]
         content = data["content"]
 
-        file_path = YARA_RULES_DIR / filename
+        try:
+            file_path = yara_rule_path(filename)
+        except ValueError as exc:
+            return JSONResponse({"message": str(exc)}, status_code=400)
 
         if not file_path.exists():
             return JSONResponse({"message": "Rule not found."}, status_code=404)
@@ -835,7 +930,10 @@ async def delete_yara_rule(request: Request):
         data = await request.json()
         filename = data["filename"]
 
-        file_path = YARA_RULES_DIR / filename
+        try:
+            file_path = yara_rule_path(filename)
+        except ValueError as exc:
+            return JSONResponse({"message": str(exc)}, status_code=400)
 
         if not file_path.exists():
             return JSONResponse({"message": "Rule not found."}, status_code=404)
@@ -966,6 +1064,29 @@ async def get_chart_data():
     except Exception as e:
         print(f"Error in get_chart_data: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# Optional read-only Astro console. The classic routes remain canonical and unchanged.
+@app.get("/ui/summary")
+async def astro_summary():
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM findings")
+        scanned = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM findings WHERE result = 'Webshell detected'")
+        detected = cursor.fetchone()[0]
+        candidates = native_metadata.count_metadata(conn)
+    return JSONResponse({
+        "files_scanned": scanned,
+        "webshells_detected": detected,
+        "detection_rate": round(detected / scanned * 100, 2) if scanned else 0,
+        "active_agents": get_active_agent_count(),
+        "metadata_candidates": candidates,
+    }, headers={"Cache-Control": "no-store"})
+
+
+if (astro_dist / "index.html").is_file():
+    app.mount("/ui", StaticFiles(directory=astro_dist, html=True), name="astro_console")
 
 
 if __name__ == "__main__":
