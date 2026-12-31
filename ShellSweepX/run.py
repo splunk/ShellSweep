@@ -388,12 +388,12 @@ def predict_file_content(file_content):
 def calculate_entropy(content):
     if not content:
         return 0
-    entropy = 0
-    for x in range(256):
-        p_x = float(content.count(chr(x))) / len(content)
-        if p_x > 0:
-            entropy += -p_x * math.log(p_x, 2)
-    return entropy
+    frequencies = {}
+    for character in content:
+        frequencies[character] = frequencies.get(character, 0) + 1
+    total = len(content)
+    return -sum((count / total) * math.log2(count / total)
+                for count in frequencies.values())
 
 
 def calculate_std_dev(values):
