@@ -30,6 +30,7 @@ from sqlite3 import Connection
 from fastapi import WebSocket
 from fastapi.websockets import WebSocketDisconnect
 import re
+import native_metadata
 
 DB_POOL = sqlite3.connect("shell_sweep_ml.db", check_same_thread=False)
 
@@ -143,6 +144,7 @@ async def read_root(request: Request):
 
         c.execute("SELECT COUNT(*) FROM findings")
         files_scanned = c.fetchone()[0]
+        metadata_candidates = native_metadata.count_metadata(conn)
 
         c.execute("SELECT COUNT(*) FROM findings WHERE result = 'Webshell detected'")
         webshells_detected = c.fetchone()[0]
@@ -185,6 +187,7 @@ async def read_root(request: Request):
             "request": request,
             "webshells_detected": webshells_detected,
             "files_scanned": files_scanned,
+            "metadata_candidates": metadata_candidates,
             "detection_rate": f"{detection_rate:.2f}",
             "recent_agent_count": recent_agent_count,
             "recent_detections": recent_detections,
@@ -514,8 +517,49 @@ def get_active_agent_count():
     return count
 
 
+async def native_agent_request(request, *, results):
+    # Size limit before parsing; no content or model code enters this path.
+    try:
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > native_metadata.MAX_BODY:
+                raise native_metadata.ProtocolError(413, "Native payload too large")
+            body.extend(chunk)
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeError):
+            raise native_metadata.ProtocolError(400, "Invalid JSON")
+        return JSONResponse(native_metadata.handle(
+            "shell_sweep_ml.db", data, request.headers.get("authorization"),
+            results=results,
+        ))
+    except native_metadata.ProtocolError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    except sqlite3.Error:
+        raise HTTPException(status_code=503, detail="Native storage unavailable")
+
+
+def require_legacy_identity(data):
+    # The native namespace is exclusively authenticated. Other legacy IDs
+    # retain their preexisting behavior.
+    if isinstance(data, dict) and isinstance(data.get("agent_id"), str) and data["agent_id"].startswith("native-"):
+        raise HTTPException(status_code=401, detail="Native authentication required")
+
+
 @app.post("/api/agent_checkin")
-async def agent_checkin(agent_data: dict):
+async def agent_checkin(request: Request):
+    mode = request.headers.get(native_metadata.HEADER)
+    if mode == native_metadata.MODE:
+        return await native_agent_request(request, results=False)
+    if mode is not None:
+        raise HTTPException(status_code=400, detail="Unsupported native protocol")
+    try:
+        agent_data = await request.json()
+    except (ValueError, UnicodeError):
+        raise HTTPException(status_code=422, detail="Invalid check-in JSON")
+    if not isinstance(agent_data, dict):
+        raise HTTPException(status_code=422, detail="Expected check-in JSON object")
+    require_legacy_identity(agent_data)
     try:
         agent_id = agent_data["agent_id"]
         computer_name = agent_data["computer_name"]
@@ -601,8 +645,14 @@ async def save_agent_config(request: Request):
 
 @app.post("/api/agent_results")
 async def receive_agent_results(request: Request):
+    mode = request.headers.get(native_metadata.HEADER)
+    if mode == native_metadata.MODE:
+        return await native_agent_request(request, results=True)
+    if mode is not None:
+        raise HTTPException(status_code=400, detail="Unsupported native protocol")
     try:
         data = await request.json()
+        require_legacy_identity(data)
         agent_id = data["agent_id"]
         computer_name = data["computer_name"]
         results = data["results"]
@@ -636,6 +686,8 @@ async def receive_agent_results(request: Request):
 
         update_agent_checkin(agent_id, computer_name)
         return JSONResponse({"message": "Results received and processed successfully"})
+    except HTTPException:
+        raise
     except Exception as e:
         logging.error(f"Error processing agent results: {str(e)}")
         raise HTTPException(status_code=400, detail=str(e))
