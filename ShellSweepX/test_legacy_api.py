@@ -82,19 +82,23 @@ class LegacyApiTest(unittest.TestCase):
         self.assertEqual(len(seen),1)
     def test_provider_failure_and_empty_response_do_not_update(self):
         self.settings(gpt_api_key="fixture-key")
+        # Uploads already stamp an analysis timestamp; provider errors must preserve prior state.
+        self.server.DB_POOL.execute("UPDATE findings SET analysis=?, last_analyzed_timestamp=? WHERE sha256=?",("Existing verified fixture analysis","2026-01-01T00:00:00",self.digest))
+        self.server.DB_POOL.commit()
+        before=self.stored()[:2]
         def fail(req):
             return httpx.Response(401,json={"error":{"message":"fixture sensitive provider detail","type":"invalid_request_error","code":"invalid_api_key"}})
         with patch.object(ai_analysis,"OpenAI",side_effect=lambda **kw:self.provider(OpenAI,fail,base_url="https://api.openai.com/v1")):
             response=self.triage()
         self.assertEqual(response.status_code,502)
         self.assertNotIn("sensitive provider detail",response.text)
-        self.assertEqual(self.stored()[:2],(None,None))
+        self.assertEqual(self.stored()[:2],before)
         def partial(req):
             return httpx.Response(200,json={"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"gpt-6-luna","choices":[{"index":0,"message":{"role":"assistant","content":"truncated"},"finish_reason":"length"}]})
         with patch.object(ai_analysis,"OpenAI",side_effect=lambda **kw:self.provider(OpenAI,partial,base_url="https://api.openai.com/v1")):
             response=self.triage()
         self.assertEqual(response.status_code,502)
-        self.assertEqual(self.stored()[:2],(None,None))
+        self.assertEqual(self.stored()[:2],before)
     def test_no_key_and_input_bound(self):
         self.assertEqual(self.triage().status_code,400)
         self.settings(gpt_api_key="fixture-key")
