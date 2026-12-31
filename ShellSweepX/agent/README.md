@@ -1,0 +1,27 @@
+# Native ShellSweepX agent (phase 1 proof of concept)
+
+This is a standalone, dependency-free Go 1.24 implementation for a single explicitly approved local web root. It does not start services, collect outside the root or upload content. By default there is no network traffic; only an explicitly configured authenticated metadata report can be sent. Run as an identity with only read access to the approved directory. It emits metadata-only JSON to stdout; redirecting it to a file is an administrator decision. Entropy is candidate evidence, not a verdict. All existing ShellSweepX server and scripts remain unchanged.
+
+```
+go build -o shellsweep-agent .
+./shellsweep-agent validate-config -root /absolute/authorized/webroot -config policy.json
+./shellsweep-agent scan -root /absolute/authorized/webroot -config policy.json
+```
+
+Windows: use a local absolute path such as a dedicated authorized test fixture directory. UNC paths and filesystem roots are prohibited. No roots or extension thresholds are implicit. JSON policy follows the upstream shape for extension conditions and ignored hashes, with one root matching the explicit CLI root and root-relative slash-separated exclusions. Whole-file byte Shannon entropy matches the Python agent; thresholds are not automatically changed. Files over 10 MiB are skipped. Each run is bounded: 100,000 entries, 10,000 findings, 1 GiB read, five-minute cancellation check between files. Errors/partial results exit nonzero; no checkpoint advancement. Local file paths in metadata are relative to the approved root.
+
+The optional metadata-v1 extension uses the existing POST /api/agent_checkin and /api/agent_results routes. Content is deliberately absent. An upgraded server explicitly acknowledges the extension; older servers are rejected without fallback. Legacy content-bearing submissions remain supported by the existing analysis path for non-native IDs. Native metadata records are stored separately and the dashboard explicitly counts them as not analyzed. No remote commands, content submission, scheduling or privileged installer in this proof of concept. Reparse-point behavior, mount boundaries, path races and runtime Windows resource use require further native validation before production. Scope and filesystem permissions must be administrator-managed.
+
+Original upstream: splunk/ShellSweep, commit b29a728796a5065ac36cd0f308b98faf99747925. This addition is Apache-2.0; retain upstream license and attribution. No upstream code, model or YARA assets copied into the module.
+
+## Optional authorized metadata reporting (phase 2)
+
+An administrator must configure a dedicated unguessable per-agent credential on their own TLS-protected server in the SHELLSWEEP_NATIVE_TOKENS environment variable as a JSON map keyed by enrolled native- IDs. Supply the corresponding credential to the agent through SHELLSWEEP_NATIVE_TOKEN using the deployment's protected environment or secret manager; never place credentials in source or shell history. The optional scan arguments are:
+
+```
+shellsweep-agent scan -root ABSOLUTE_APPROVED_WEBROOT -config policy.json -server https://AUTHORIZED-SERVER -agent-id native-fixture -computer-name fixture-host
+```
+
+Without -server, the report is local only. The server does not supply scan roots or commands. Normal platform TLS verification is mandatory, redirects and proxy environment forwarding are disabled. Results are bounded to 100 items and 256 KiB per request, explicitly metadata-only, relative paths and raw-byte SHA-256 included. Partial scans are not sent. Each acknowledged batch is transactionally persisted and exact repeated reports are deduplicated. No durable client queue or automatic retry exists yet; a failed submission returns nonzero, and an administrator can explicitly rerun. The metadata table is separate from findings and ML/YARA/AI analysis is never invoked. The native- ID namespace is reserved to prevent unauthenticated legacy impersonation. Existing non-native clients are unchanged. Deployment must enforce TLS at ingress, authentication for legacy/admin routes, request rate limits, web-root filesystem isolation and retention policy. No content submission in this implementation.
+
+Validation: Go unit/contract tests use generated benign fixtures and an ephemeral loopback TLS server, with platform certificate verification tested by rejecting the untrusted test certificate. Python stdlib tests exercise actual route bodies extracted from verified upstream source with analysis mocked; they do NOT import the full application or deserialize model assets. Full FastAPI server deployment, database concurrency/retention under load, native Windows runtime, reparse points and installer are not yet verified. The original server's legacy unauthenticated interface is not made production-safe by this extension.
