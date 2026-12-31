@@ -10,7 +10,6 @@ import os
 import joblib
 import hashlib
 import sqlite3
-from openai import OpenAI
 import math
 import requests
 from typing import List
@@ -19,7 +18,6 @@ import yara
 from pathlib import Path
 import cryptography
 import yaml
-from anthropic import Anthropic
 import base64
 import logging
 import json
@@ -33,6 +31,7 @@ import re
 import native_metadata
 import native_content
 import native_download
+from ai_analysis import analyze_with_gpt, analyze_with_claude, chunk_content, AIAnalysisError, AIInputError
 
 DB_POOL = sqlite3.connect("shell_sweep_ml.db", check_same_thread=False)
 
@@ -130,13 +129,9 @@ def save_settings(settings: Settings):
     encrypted_data = cipher_suite.encrypt(json.dumps(settings_dict).encode())
     with open("settings.json", "wb") as f:
         f.write(encrypted_data)
-    for filename, content in settings.yara_rules.items():
-        save_yara_rule(filename, content)
 
-
-def save_yara_rule(filename, content):
-    rule_path = YARA_RULES_DIR / filename
-    rule_path.write_text(content)
+    # Rule files are saved separately by the rule-management routes; do not
+    # rewrite the loaded metadata dictionaries as rule source.
 
 
 @app.get("/")
@@ -421,11 +416,12 @@ def yara_scan(file_content, rules):
                 if rule_matches:
                     matches.extend([match.rule for match in rule_matches])
             except yara.Error as e:
-                errors.append(f"Error in rule '{rule_name}': {str(e)}")
+                errors.append(rule_name)
 
     if errors:
-        return [f"YARA compilation errors: {'; '.join(errors)}"]
-    return matches
+        # Errors must not be persisted as if they were rule hits.
+        raise RuntimeError("One or more enabled YARA rules failed to scan.")
+    return sorted(set(matches))
 
 
 @app.post("/upload")
@@ -616,10 +612,26 @@ async def get_agent_list():
 init_db()
 
 
+def yara_rule_path(filename, *, add_extension=False):
+    if not isinstance(filename, str) or not filename or len(filename)>240:
+        raise ValueError("Invalid YARA rule filename.")
+    if add_extension and not filename.endswith(".yar"):
+        filename += ".yar"
+    if not filename.endswith(".yar") or filename in (".", "..") or any(ch in filename for ch in ("/", "\\", ":", "\x00")):
+        raise ValueError("YARA rules must use a local .yar filename.")
+    path = YARA_RULES_DIR / filename
+    if path.is_symlink() or path.resolve().parent != YARA_RULES_DIR.resolve():
+        raise ValueError("YARA rules must remain in the configured rule directory.")
+    return path
+
+
 def load_yara_rules():
     rules = {}
     for rule_file in YARA_RULES_DIR.glob("*.yar"):
-        content = rule_file.read_text()
+        try:
+            content = yara_rule_path(rule_file.name).read_text()
+        except (OSError, ValueError, UnicodeError):
+            continue
         try:
             yara.compile(source=content)
             is_valid = True
@@ -771,7 +783,7 @@ async def scan_database_with_yara():
     with get_db_connection() as conn:
         c = conn.cursor()
         c.execute(
-            "SELECT id, content FROM findings WHERE yara_matches IS NULL OR yara_matches = ''"
+            "SELECT id, content FROM findings WHERE content IS NOT NULL"
         )
         findings = c.fetchall()
 
@@ -780,17 +792,16 @@ async def scan_database_with_yara():
         for finding_id, content in findings:
             try:
                 yara_matches = yara_scan(content, valid_rules)
-                if yara_matches:
-                    c.execute(
-                        "UPDATE findings SET yara_matches = ? WHERE id = ?",
-                        (",".join(yara_matches), finding_id),
-                    )
-                    updated_count += 1
+                c.execute(
+                    "UPDATE findings SET yara_matches = ? WHERE id = ?",
+                    (",".join(yara_matches), finding_id),
+                )
+                updated_count += 1
             except Exception as e:
                 errors.append(f"Error processing finding {finding_id}: {str(e)}")
 
     log_message = (
-        f"YARA scan complete. Updated {updated_count} findings with YARA matches."
+        f"YARA scan complete. Updated YARA results for {updated_count} findings."
     )
     if errors:
         log_message += f" Errors encountered: {'; '.join(errors)}"
@@ -799,74 +810,29 @@ async def scan_database_with_yara():
 
 
 @app.post("/triage_with_ai")
-async def triage_with_ai(sha256: str = Form(...)):
+def triage_with_ai(sha256: str = Form(...)):
     settings = load_settings()
     with get_db_connection() as conn:
-        c = conn.cursor()
-        c.execute("SELECT content FROM findings WHERE sha256 = ?", (sha256,))
-        content = c.fetchone()
-
+        content = conn.execute("SELECT content FROM findings WHERE sha256 = ?", (sha256,)).fetchone()
     if not content:
         return JSONResponse({"error": "File not found"}, status_code=404)
-
-    content = content[0]
-    chunks = chunk_content(content)
-
-    if settings.gpt_api_key:
-        analysis = analyze_with_gpt(chunks, settings.gpt_api_key, settings.ai_prompt)
-    elif settings.claude_api_key:
-        analysis = analyze_with_claude(
-            chunks, settings.claude_api_key, settings.ai_prompt
-        )
-    else:
+    if not settings.gpt_api_key and not settings.claude_api_key:
         return JSONResponse({"error": "No AI API key configured"}, status_code=400)
-
+    try:
+        chunks = chunk_content(content[0])
+        if settings.gpt_api_key:
+            analysis = analyze_with_gpt(chunks, settings.gpt_api_key, settings.ai_prompt)
+        else:
+            analysis = analyze_with_claude(chunks, settings.claude_api_key, settings.ai_prompt)
+    except AIInputError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except AIAnalysisError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
     current_time = datetime.now().isoformat()
     with get_db_connection() as conn:
-        c = conn.cursor()
-        c.execute(
-            "UPDATE findings SET analysis = ?, last_analyzed_timestamp = ? WHERE sha256 = ?",
-            (analysis, current_time, sha256),
-        )
-
+        conn.execute("UPDATE findings SET analysis = ?, last_analyzed_timestamp = ? WHERE sha256 = ?",
+                     (analysis, current_time, sha256))
     return JSONResponse({"analysis": analysis})
-
-
-def chunk_content(content, chunk_size=4000):
-    return [content[i : i + chunk_size] for i in range(0, len(content), chunk_size)]
-
-
-def analyze_with_gpt(chunks, api_key, prompt):
-    client = OpenAI(api_key=api_key)
-    full_analysis = ""
-    for chunk in chunks:
-        response = client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": chunk},
-            ],
-        )
-        full_analysis += response.choices[0].message.content + "\n\n"
-    return full_analysis.strip()
-
-
-def analyze_with_claude(chunks, api_key, prompt):
-    client = Anthropic(api_key=api_key)
-    full_analysis = ""
-    for chunk in chunks:
-        response = client.messages.create(
-            model="claude-3-5-sonnet-20240620",
-            max_tokens=1000,
-            messages=[
-                {
-                    "role": "user",
-                    "content": f"{prompt}\n\nHere's the code chunk:\n{chunk}",
-                }
-            ],
-        )
-        full_analysis += response.content[0].text + "\n\n"
-    return full_analysis.strip()
 
 
 def log_event(event_type, data):
@@ -890,10 +856,10 @@ async def add_yara_rule(request: Request):
         filename = data["filename"]
         content = data["content"]
 
-        if not filename.endswith(".yar"):
-            filename += ".yar"
-
-        file_path = YARA_RULES_DIR / filename
+        try:
+            file_path = yara_rule_path(filename, add_extension=True)
+        except ValueError as exc:
+            return JSONResponse({"message": str(exc)}, status_code=400)
 
         if file_path.exists():
             return JSONResponse(
@@ -921,7 +887,10 @@ async def update_yara_rule(request: Request):
         filename = data["filename"]
         content = data["content"]
 
-        file_path = YARA_RULES_DIR / filename
+        try:
+            file_path = yara_rule_path(filename)
+        except ValueError as exc:
+            return JSONResponse({"message": str(exc)}, status_code=400)
 
         if not file_path.exists():
             return JSONResponse({"message": "Rule not found."}, status_code=404)
@@ -946,7 +915,10 @@ async def delete_yara_rule(request: Request):
         data = await request.json()
         filename = data["filename"]
 
-        file_path = YARA_RULES_DIR / filename
+        try:
+            file_path = yara_rule_path(filename)
+        except ValueError as exc:
+            return JSONResponse({"message": str(exc)}, status_code=400)
 
         if not file_path.exists():
             return JSONResponse({"message": "Rule not found."}, status_code=404)
