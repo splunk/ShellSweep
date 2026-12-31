@@ -10,12 +10,13 @@ WORKDIR /app
 
 # Create an unprivileged account.
 RUN groupadd --system app \
-    && useradd --system --gid app --home-dir /app app
+    && useradd --system --gid app --home-dir /app app \
+    && chown app:app /app
 
-COPY requirements.txt ./
+COPY requirements.lock.txt ./
 
 # Install the required packages
-RUN pip install --no-cache-dir --require-hashes -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock.txt
 
 # Copy only the required application files where practical.
 COPY --chown=app:app . .
@@ -27,3 +28,4 @@ EXPOSE 8080
 
 # Run the application
 CMD ["python", "run.py"]
+
