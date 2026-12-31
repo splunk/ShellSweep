@@ -249,17 +249,8 @@ async def save_settings_route(request: Request):
 
 
 # Load the model and vectorizer
-if os.environ.get("SHELLSWEEP_MODEL_DIR"):
-    from model_artifacts import load_verified_models
-    clf, vectorizer = load_verified_models(
-        os.environ["SHELLSWEEP_MODEL_DIR"],
-        os.environ.get("SHELLSWEEP_MODEL_MANIFEST_SHA256"),
-    )
-else:
-    # Legacy packaged model behavior is unchanged. Version compatibility and
-    # provenance must be independently validated before production deployment.
-    clf = joblib.load("models/model.pkl")
-    vectorizer = joblib.load("models/vectorizer.pkl")
+clf = joblib.load("models/model.pkl")
+vectorizer = joblib.load("models/vectorizer.pkl")
 
 
 def insert_into_db(

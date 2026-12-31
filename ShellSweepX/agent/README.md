@@ -73,20 +73,4 @@ Get-AuthenticodeSignature '.\shellsweep-agent.exe'
 
 Compare SHA-256 against the independently trusted, reviewed artifact digest; a checksum shown by the same download server is not independent authenticity evidence. Current CI previews are unsigned, so a missing valid Authenticode signature is expected for previews; do not treat this as a production trusted release. No public release or artifact provisioning is performed by enabling the route code alone. Verify the intended platform, release provenance, signature policy, and approved scope before a separately authorized manual test. The app does not provide a remote execution or install command.
 
-
-## Training a modern server model
-
-The historical training script referenced a Windows-only folder and a separate benign folder not present in this repository. The replacement trainer accepts a locally provisioned, reviewed UTF-8 corpus manifest. It retains the original TF-IDF/logistic-regression model family, fits vocabulary on training data only, rejects duplicate files and family/source group leakage across train/validation sets, reports holdout confusion matrix and per-class precision/recall, and writes new model files into a separate never-overwritten directory with exact version and checksum provenance. Contents are inert text; no execution, network acquisition or automatic deployment occurs.
-
-A manifest is a JSON array with one object per explicitly approved file: `path` (root-relative slash-separated path), `label` (0 benign, 1 independently verified webshell), `split` (train or validation), `group` (family/source grouping assigned before splitting), and `sha256` (actual raw file digest). Keep related variants in the same group and use an independently labeled, representative validation population. Metrics from synthetic fixtures are **not** detection-performance evidence. Do not label arbitrary high-entropy files as malicious.
-
-```
-python train_model.py --corpus-root APPROVED_LOCAL_CORPUS --manifest reviewed-manifest.json --output-dir NEW_MODEL_DIRECTORY
-```
-
-Use the same locked runtime as the target deployment (ideally the isolated Linux container) and an independently approved corpus. `--fixture-only` marks a toy model that the deployment loader refuses. After reviewing validation quality and artifact provenance, an administrator may mount a candidate directory read-only and configure `SHELLSWEEP_MODEL_DIR` and `SHELLSWEEP_MODEL_MANIFEST_SHA256` to its independently approved manifest digest. The loader verifies exact dependency/Python versions, artifact SHA-256 values, and rejects fixture models before any deserialization. Neither checksums nor this option establish trust in an externally sourced pickle. Verify that the model was generated in your own controlled environment. Legacy model behavior is unchanged when the new directory is not configured; it remains a separate release gate.
-
-
-### Preparing agent downloads
-
-The native CI packages the six preview binaries into a single `verified-agent-download-bundle` artifact. The bundle includes the immutable commit-qualified version directory and a `manifest.json` matching the server's required platform/hash catalog. Extract it into an administrator-controlled read-only directory and configure the download route using that directory, its independently reviewed manifest JSON, a dedicated token and TLS-protected ingress. The PowerShell command above is a download-only example; substitute the exact version listed in the verified bundle. No public release, background execution or installer is created by CI.
+Experimental classifier retraining and PHP-specific evaluation are separate work and are not included in this preview.
