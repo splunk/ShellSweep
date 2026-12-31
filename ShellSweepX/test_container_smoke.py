@@ -57,8 +57,9 @@ class ContainerSmoke(unittest.TestCase):
                 token = "synthetic-test-token-" + "x" * 32
                 headers = [(b"x-shellsweep-mode", b"metadata-v1"), (b"authorization", ("Bearer " + token).encode())]
                 # Do not open or execute any bundled model. The stub is purely deterministic.
-                with patch.object(joblib, "load", side_effect=[Model(), Vectorizer()]), patch.dict(os.environ, {"SHELLSWEEP_NATIVE_TOKENS": json.dumps({"native-lab": token})}):
+                with patch.object(joblib, "load", side_effect=[Model(), Vectorizer()]), patch.dict(os.environ, {"SHELLSWEEP_NATIVE_TOKENS": json.dumps({"native-lab": token}), "SHELLSWEEP_NATIVE_CONTENT_AGENTS": json.dumps(["native-lab"])}):
                     server = importlib.import_module("run")
+                    self.addCleanup(server.DB_POOL.close)
                     call = lambda *args, **kwargs: asyncio.run(request(server.app, *args, **kwargs))
                     data = b"<html>synthetic harmless fixture</html>"
                     digest = hashlib.sha256(data).hexdigest()
@@ -69,13 +70,19 @@ class ContainerSmoke(unittest.TestCase):
                     status, body = call("POST", "/api/agent_results", dict(ident, results=[candidate]), headers)
                     self.assertEqual(status, 200, body)
                     self.assertEqual(json.loads(body)["accepted"], 1)
+                    content_headers = [(b"x-shellsweep-mode", b"content-v1"), (b"authorization", ("Bearer " + token).encode())]
+                    status, body = call("POST", "/api/agent_results", dict(ident, results=[dict(candidate, Content=base64.b64encode(data).decode())]), content_headers)
+                    self.assertEqual(status, 200, body)
+                    self.assertEqual(json.loads(body)["analysis_status"], "analyzed")
                     legacy = {"agent_id": "legacy-fixture", "computer_name": "synthetic-lab", "results": [{"FilePath": "fixture.html", "Hash": digest, "LastModified": "2026-01-01T00:00:00Z", "FileSize": len(data), "Content": base64.b64encode(data).decode()}]}
                     status, body = call("POST", "/api/agent_results", legacy)
                     self.assertEqual(status, 200, body)
                     status, body = call("GET", "/")
                     self.assertEqual(status, 200, body[:500])
                     self.assertIn(b"Native Metadata Candidates (Not Analyzed)", body)
-                    server.DB_POOL.close()
+                    for page in ("/agents", "/settings", "/analysis"):
+                        status, body = call("GET", page)
+                        self.assertEqual(status, 200, (page, body[:500]))
             finally:
                 os.chdir(original_directory)
 

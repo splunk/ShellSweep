@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import native_metadata as native
+import native_content
 
 TOKEN = "x" * 32
 AUTH = "Bearer " + TOKEN
@@ -119,7 +120,7 @@ class MetadataTest(unittest.TestCase):
             prediction_calls.append(content)
             return "legacy-digest", "legacy-verdict"
         env = {"Request": FakeRequest, "HTTPException": HTTPException, "JSONResponse": lambda x:x,
-               "native_metadata": native, "json":json, "sqlite3":sqlite3, "base64":base64, "logging":logging,
+               "native_metadata": native, "native_content":native_content, "json":json, "sqlite3":sqlite3, "base64":base64, "logging":logging,
                "predict_file_content":predict, "calculate_entropy":lambda x:0,
                "calculate_std_dev":lambda x:0, "load_settings":lambda:type("Settings",(),{"yara_enabled":False})(),
                "insert_into_db":lambda *args:legacy_inserts.append(args),

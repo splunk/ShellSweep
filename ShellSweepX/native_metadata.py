@@ -121,4 +121,12 @@ def handle(db_path, data, authorization, *, results, credentials=None):
 def count_metadata(conn):
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_metadata'").fetchone():
         return 0
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_content_analysis'").fetchone():
+        return conn.execute("""
+            SELECT COUNT(*) FROM native_metadata m WHERE NOT EXISTS (
+                SELECT 1 FROM native_content_analysis c WHERE
+                c.agent_id=m.agent_id AND c.file_path=m.file_path AND
+                c.sha256=m.sha256 AND c.last_modified=m.last_modified
+            )
+        """).fetchone()[0]
     return conn.execute("SELECT COUNT(*) FROM native_metadata").fetchone()[0]

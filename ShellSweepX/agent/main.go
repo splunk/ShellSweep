@@ -300,12 +300,15 @@ func readConfig(path string) (config, error) {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "submit-reviewed" {
+		return runSubmit(args[1:], stdout, stderr)
+	}
 	if len(args) == 1 && args[0] == "version" {
 		fmt.Fprintln(stdout, "shellsweep-agent 0.1.0-poc")
 		return 0
 	}
 	if len(args) == 0 || (args[0] != "scan" && args[0] != "validate-config") {
-		fmt.Fprintln(stderr, "usage: shellsweep-agent scan|validate-config -root ABSOLUTE_WEB_ROOT -config policy.json")
+		fmt.Fprintln(stderr, "usage: shellsweep-agent scan|validate-config|submit-reviewed -root ABSOLUTE_WEB_ROOT -config policy.json")
 		return 2
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)

@@ -31,6 +31,7 @@ from fastapi import WebSocket
 from fastapi.websockets import WebSocketDisconnect
 import re
 import native_metadata
+import native_content
 
 DB_POOL = sqlite3.connect("shell_sweep_ml.db", check_same_thread=False)
 
@@ -182,8 +183,9 @@ async def read_root(request: Request):
     recent_agent_count = get_active_agent_count()
 
     return templates.TemplateResponse(
-        "dashboard.html",
-        {
+        request=request,
+        name="dashboard.html",
+        context={
             "request": request,
             "webshells_detected": webshells_detected,
             "files_scanned": files_scanned,
@@ -200,7 +202,9 @@ async def read_root(request: Request):
 async def agents_page(request: Request):
     settings = load_settings()
     return templates.TemplateResponse(
-        "agents.html", {"request": request, "settings": settings}
+        request=request,
+        name="agents.html",
+        context={"request": request, "settings": settings}
     )
 
 
@@ -210,8 +214,9 @@ async def settings_page(request: Request):
     yara_rules = load_yara_rules()
     message = request.query_params.get("message")
     return templates.TemplateResponse(
-        "settings.html",
-        {
+        request=request,
+        name="settings.html",
+        context={
             "request": request,
             "settings": settings,
             "yara_rules": yara_rules,
@@ -453,7 +458,7 @@ async def upload_files(files: List[UploadFile] = File(...)):
 
 @app.get("/analysis")
 async def analysis_page(request: Request):
-    return templates.TemplateResponse("analysis.html", {"request": request})
+    return templates.TemplateResponse(request=request, name="analysis.html", context={"request": request})
 
 
 @app.get("/search")
@@ -537,6 +542,37 @@ async def native_agent_request(request, *, results):
         raise HTTPException(status_code=exc.status, detail=str(exc))
     except sqlite3.Error:
         raise HTTPException(status_code=503, detail="Native storage unavailable")
+
+
+def analyze_reviewed_content(text):
+    # Reuse the existing server-side classification, text heuristics and
+    # locally enabled YARA. Never invoke VT or AI services here.
+    _, verdict = predict_file_content(text)
+    settings = load_settings()
+    matches = yara_scan(text, settings.yara_rules) if settings.yara_enabled and settings.yara_rules else []
+    return verdict, calculate_entropy(text), calculate_std_dev([ord(c) for c in text]), ",".join(matches)
+
+
+async def native_content_request(request):
+    try:
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > native_content.MAX_BODY:
+                raise native_metadata.ProtocolError(413, "Reviewed content payload too large")
+            body.extend(chunk)
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeError):
+            raise native_metadata.ProtocolError(400, "Invalid JSON")
+        return JSONResponse(native_content.handle(
+            "shell_sweep_ml.db", data, request.headers.get("authorization"),
+            analyze_reviewed_content,
+        ))
+    except native_metadata.ProtocolError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    except Exception:
+        # Do not log content, credentials, or potentially sensitive errors.
+        raise HTTPException(status_code=503, detail="Reviewed content analysis unavailable")
 
 
 def require_legacy_identity(data):
@@ -646,6 +682,8 @@ async def save_agent_config(request: Request):
 @app.post("/api/agent_results")
 async def receive_agent_results(request: Request):
     mode = request.headers.get(native_metadata.HEADER)
+    if mode == native_content.MODE:
+        return await native_content_request(request)
     if mode == native_metadata.MODE:
         return await native_agent_request(request, results=True)
     if mode is not None:
