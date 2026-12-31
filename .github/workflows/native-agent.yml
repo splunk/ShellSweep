@@ -1,5 +1,6 @@
 name: Native agent POC
 on:
+  workflow_dispatch:
   pull_request:
     paths: ['ShellSweepX/agent/**', 'ShellSweepX/native_metadata.py', 'ShellSweepX/test_native_metadata.py', 'ShellSweepX/run.py', 'ShellSweepX/templates/dashboard.html', '.github/workflows/native-agent.yml']
   push:
