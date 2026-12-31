@@ -2,7 +2,7 @@
 import hashlib,importlib,json,os,tempfile,sys,unittest
 from pathlib import Path
 from unittest.mock import patch
-import httpx
+import httpx2 as httpx
 import joblib
 from openai import OpenAI
 from anthropic import Anthropic
