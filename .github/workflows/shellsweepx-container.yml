@@ -5,6 +5,8 @@ on:
       - 'ShellSweepX/Dockerfile'
       - 'ShellSweepX/.dockerignore'
       - 'ShellSweepX/test_container_smoke.py'
+      - 'ShellSweepX/test_native_binary_e2e.py'
+      - 'ShellSweepX/agent/**'
       - 'ShellSweepX/run.py'
       - 'ShellSweepX/native_metadata.py'
       - 'ShellSweepX/native_content.py'
@@ -17,6 +19,8 @@ on:
       - 'ShellSweepX/Dockerfile'
       - 'ShellSweepX/.dockerignore'
       - 'ShellSweepX/test_container_smoke.py'
+      - 'ShellSweepX/test_native_binary_e2e.py'
+      - 'ShellSweepX/agent/**'
       - 'ShellSweepX/run.py'
       - 'ShellSweepX/native_metadata.py'
       - 'ShellSweepX/native_content.py'
@@ -39,6 +43,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Build native Linux agent for isolated integration
+        working-directory: ShellSweepX/agent
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/shellsweep-agent" .
       - name: Build hash-verified container
         run: docker build -t shellsweepx-ci:local ShellSweepX
       - name: Verify runtime imports and non-root working directory
@@ -48,3 +59,6 @@ jobs:
 
       - name: Verify server startup and routes with synthetic fixture and stub model
         run: docker run --rm --network none --entrypoint python shellsweepx-ci:local -m unittest -v test_container_smoke
+
+      - name: Native Go to server end-to-end HTTPS integration
+        run: docker run --rm --network none -v "$RUNNER_TEMP/shellsweep-agent:/tmp/shellsweep-agent:ro" -e SHELLSWEEP_TEST_AGENT_BINARY=/tmp/shellsweep-agent --entrypoint python shellsweepx-ci:local -m unittest -v test_native_binary_e2e
