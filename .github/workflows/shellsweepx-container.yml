@@ -64,7 +64,7 @@ jobs:
           docker run --rm --network none --entrypoint python shellsweepx-ci:local -m pip check
 
       - name: Verify actual packaged original model and server prediction
-        run: docker run --rm --network none --entrypoint python shellsweepx-ci:local migration/test_packaged_original.py
+        run: docker run --rm --network none --entrypoint python shellsweepx-ci:local -m migration.test_packaged_original
 
       - name: Verify server startup and routes with synthetic fixture and stub model
         run: docker run --rm --network none --entrypoint python shellsweepx-ci:local -m unittest -v test_container_smoke
