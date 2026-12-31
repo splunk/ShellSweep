@@ -11,6 +11,7 @@ on:
       - 'ShellSweepX/templates/**'
       - 'ShellSweepX/requirements*.txt'
       - '.github/workflows/shellsweepx-container.yml'
+      - '.github/workflows/native-agent.yml'
   pull_request:
     paths:
       - 'ShellSweepX/Dockerfile'
@@ -22,6 +23,7 @@ on:
       - 'ShellSweepX/templates/**'
       - 'ShellSweepX/requirements*.txt'
       - '.github/workflows/shellsweepx-container.yml'
+      - '.github/workflows/native-agent.yml'
   workflow_dispatch:
 permissions:
   contents: read

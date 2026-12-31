@@ -45,11 +45,25 @@ jobs:
         with:
           go-version: '1.24.x'
           cache: false
-      - run: go build -o native-agent .
+      - name: Build preview binary and checksum
+        run: |
+          set -e
+          mkdir -p dist
+          binary=shellsweep-agent
+          if [ "$GOOS" = windows ]; then binary="$binary.exe"; fi
+          go build -trimpath -o "dist/$binary" .
+          (cd dist && sha256sum "$binary" > SHA256SUMS.txt)
         env:
           CGO_ENABLED: '0'
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
+      - name: Upload unsigned preview build
+        uses: actions/upload-artifact@v4
+        with:
+          name: shellsweep-agent-${{ matrix.os }}-${{ matrix.arch }}
+          path: ShellSweepX/agent/dist/
+          if-no-files-found: error
+          retention-days: 7
 
   metadata-contract:
     runs-on: ubuntu-latest
