@@ -10,6 +10,11 @@ on:
       - 'ShellSweepX/run.py'
       - 'ShellSweepX/native_metadata.py'
       - 'ShellSweepX/native_content.py'
+      - 'ShellSweepX/native_download.py'
+      - 'ShellSweepX/test_native_download.py'
+      - 'ShellSweepX/train_model.py'
+      - 'ShellSweepX/model_artifacts.py'
+      - 'ShellSweepX/test_train_model.py'
       - 'ShellSweepX/templates/**'
       - 'ShellSweepX/requirements*.txt'
       - '.github/workflows/shellsweepx-container.yml'
@@ -24,6 +29,11 @@ on:
       - 'ShellSweepX/run.py'
       - 'ShellSweepX/native_metadata.py'
       - 'ShellSweepX/native_content.py'
+      - 'ShellSweepX/native_download.py'
+      - 'ShellSweepX/test_native_download.py'
+      - 'ShellSweepX/train_model.py'
+      - 'ShellSweepX/model_artifacts.py'
+      - 'ShellSweepX/test_train_model.py'
       - 'ShellSweepX/templates/**'
       - 'ShellSweepX/requirements*.txt'
       - '.github/workflows/shellsweepx-container.yml'
@@ -62,3 +72,6 @@ jobs:
 
       - name: Native Go to server end-to-end HTTPS integration
         run: docker run --rm --network none -v "$RUNNER_TEMP/shellsweep-agent:/tmp/shellsweep-agent:ro" -e SHELLSWEEP_TEST_AGENT_BINARY=/tmp/shellsweep-agent --entrypoint python shellsweepx-ci:local -m unittest -v test_native_binary_e2e
+
+      - name: Train and validate a synthetic model under the locked runtime
+        run: docker run --rm --network none --entrypoint python shellsweepx-ci:local -m unittest -v test_train_model

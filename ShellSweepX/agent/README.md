@@ -47,3 +47,41 @@ The Native agent CI workflow builds six platform/architecture combinations (Wind
 The container smoke workflow builds both Linux architectures with a Python 3.13 hash lock, checks imports and non-root writes, and exercises the application in a network-disabled container using benign fixtures and deterministic stand-ins for the serialized model and vectorizer. This checks application integration, not detection accuracy or model provenance. Existing externally configured AI and VirusTotal actions are not exercised.
 
 The bundled classifier's inert byte metadata identifies scikit-learn 1.3.0; the Python 3.13 runtime lock resolves 1.10.0. Cross-version model persistence is explicitly unsupported by [scikit-learn](https://scikit-learn.org/stable/model_persistence.html). Do not assume model parity or deserialize an unverified bundled pickle. A reviewed training corpus, reproducible model build and validation against representative known-benign and authorized known-malicious samples are release prerequisites. The loopback HTTPS integration test uses a classifier fitted in memory on harmless fixture categories and an inert literal YARA rule, never the production model.
+
+## Optional administrator-hosted, versioned downloads
+
+Standalone Windows EXE is sufficient for this preview. The optional app endpoint only delivers a binary; it never installs, executes, enrolls, schedules, updates or grants access on the receiving host. It is disabled unless all three server settings are configured by the administrator:
+
+- SHELLSWEEP_ARTIFACT_ROOT: canonical absolute directory, outside static files, mounted read-only to the server. The server opens only regular files beneath this directory with descriptor-relative, no-follow operations on supported platforms.
+- SHELLSWEEP_ARTIFACT_MANIFEST: immutable version/platform/architecture SHA-256 allowlist, for example {"0.1.0-preview":{"windows-amd64":"<verified 64 lowercase hex SHA-256>"}}. Values must be independently verified checksums from the intended CI or release artifact. Never overwrite a published version; provision a different explicit version for a different build. The manifest is configuration, not generated from requested files.
+- SHELLSWEEP_DOWNLOAD_TOKEN: dedicated, high-entropy download-only secret of at least 32 characters, different from agent enrollment credentials. Configure and distribute using the approved secret manager. HTTPS ingress, limited authorized users and request rate limiting are required.
+
+Extract only the matching, independently reviewed CI artifact into the approved directory layout, such as VERSION/windows-amd64/shellsweep-agent.exe. The only supported target combinations are windows, linux and darwin, each with amd64 or arm64. Linux/macOS use shellsweep-agent without an extension. Unconfigured, missing, invalid, symlinked, oversized or checksum-mismatched artifacts are rejected. No arbitrary filenames or external fetches are accepted.
+
+With the dedicated download token already available in your PowerShell environment, a download-only example is:
+
+```powershell
+Invoke-WebRequest -Uri 'https://AUTHORIZED-SHELLSWEEP-SERVER/api/agent_download/0.1.0-preview/windows/amd64' -Headers @{Authorization = "Bearer $env:SHELLSWEEP_DOWNLOAD_TOKEN"} -MaximumRedirection 0 -OutFile '.\shellsweep-agent.exe'
+```
+
+Use HTTPS with normal certificate validation. Verify the downloaded file before opening or executing it:
+
+```powershell
+Get-FileHash -Algorithm SHA256 '.\shellsweep-agent.exe'
+Get-AuthenticodeSignature '.\shellsweep-agent.exe'
+```
+
+Compare SHA-256 against the independently trusted, reviewed artifact digest; a checksum shown by the same download server is not independent authenticity evidence. Current CI previews are unsigned, so a missing valid Authenticode signature is expected for previews; do not treat this as a production trusted release. No public release or artifact provisioning is performed by enabling the route code alone. Verify the intended platform, release provenance, signature policy, and approved scope before a separately authorized manual test. The app does not provide a remote execution or install command.
+
+
+## Training a modern server model
+
+The historical training script referenced a Windows-only folder and a separate benign folder not present in this repository. The replacement trainer accepts a locally provisioned, reviewed UTF-8 corpus manifest. It retains the original TF-IDF/logistic-regression model family, fits vocabulary on training data only, rejects duplicate files and family/source group leakage across train/validation sets, reports holdout confusion matrix and per-class precision/recall, and writes new model files into a separate never-overwritten directory with exact version and checksum provenance. Contents are inert text; no execution, network acquisition or automatic deployment occurs.
+
+A manifest is a JSON array with one object per explicitly approved file: `path` (root-relative slash-separated path), `label` (0 benign, 1 independently verified webshell), `split` (train or validation), `group` (family/source grouping assigned before splitting), and `sha256` (actual raw file digest). Keep related variants in the same group and use an independently labeled, representative validation population. Metrics from synthetic fixtures are **not** detection-performance evidence. Do not label arbitrary high-entropy files as malicious.
+
+```
+python train_model.py --corpus-root APPROVED_LOCAL_CORPUS --manifest reviewed-manifest.json --output-dir NEW_MODEL_DIRECTORY
+```
+
+Use the same locked runtime as the target deployment (ideally the isolated Linux container) and an independently approved corpus. `--fixture-only` marks a toy model that the deployment loader refuses. After reviewing validation quality and artifact provenance, an administrator may mount a candidate directory read-only and configure `SHELLSWEEP_MODEL_DIR` and `SHELLSWEEP_MODEL_MANIFEST_SHA256` to its independently approved manifest digest. The loader verifies exact dependency/Python versions, artifact SHA-256 values, and rejects fixture models before any deserialization. Neither checksums nor this option establish trust in an externally sourced pickle. Verify that the model was generated in your own controlled environment. Legacy model behavior is unchanged when the new directory is not configured; it remains a separate release gate.

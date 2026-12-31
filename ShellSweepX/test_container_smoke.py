@@ -60,7 +60,25 @@ class ContainerSmoke(unittest.TestCase):
                 with patch.object(joblib, "load", side_effect=[Model(), Vectorizer()]), patch.dict(os.environ, {"SHELLSWEEP_NATIVE_TOKENS": json.dumps({"native-lab": token}), "SHELLSWEEP_NATIVE_CONTENT_AGENTS": json.dumps(["native-lab"])}):
                     server = importlib.import_module("run")
                     self.addCleanup(server.DB_POOL.close)
+                    artifact_root = Path(tmp).resolve() / "artifacts"
+                    artifact_target = artifact_root / "0.1.0-preview" / "windows-amd64"
+                    artifact_target.mkdir(parents=True)
+                    artifact_bytes = b"Synthetic artifact fixture, not an executable"
+                    (artifact_target / "shellsweep-agent.exe").write_bytes(artifact_bytes)
+                    download_env = patch.dict(os.environ, {
+                        "SHELLSWEEP_ARTIFACT_ROOT": str(artifact_root),
+                        "SHELLSWEEP_ARTIFACT_MANIFEST": json.dumps({"0.1.0-preview": {"windows-amd64": hashlib.sha256(artifact_bytes).hexdigest()}}),
+                        "SHELLSWEEP_DOWNLOAD_TOKEN": token,
+                    })
+                    download_env.start()
+                    self.addCleanup(download_env.stop)
+
                     call = lambda *args, **kwargs: asyncio.run(request(server.app, *args, **kwargs))
+                    download_path = "/api/agent_download/0.1.0-preview/windows/amd64"
+                    status, body = call("GET", download_path)
+                    self.assertEqual(status, 401, body)
+                    status, body = call("GET", download_path, headers=[(b"authorization", ("Bearer " + token).encode())])
+                    self.assertEqual((status, body), (200, artifact_bytes))
                     data = b"<html>synthetic harmless fixture</html>"
                     digest = hashlib.sha256(data).hexdigest()
                     ident = {"agent_id": "native-lab", "computer_name": "synthetic-lab"}

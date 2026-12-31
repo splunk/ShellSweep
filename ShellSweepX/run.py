@@ -32,6 +32,7 @@ from fastapi.websockets import WebSocketDisconnect
 import re
 import native_metadata
 import native_content
+import native_download
 
 DB_POOL = sqlite3.connect("shell_sweep_ml.db", check_same_thread=False)
 
@@ -248,8 +249,17 @@ async def save_settings_route(request: Request):
 
 
 # Load the model and vectorizer
-clf = joblib.load("models/model.pkl")
-vectorizer = joblib.load("models/vectorizer.pkl")
+if os.environ.get("SHELLSWEEP_MODEL_DIR"):
+    from model_artifacts import load_verified_models
+    clf, vectorizer = load_verified_models(
+        os.environ["SHELLSWEEP_MODEL_DIR"],
+        os.environ.get("SHELLSWEEP_MODEL_MANIFEST_SHA256"),
+    )
+else:
+    # Legacy packaged model behavior is unchanged. Version compatibility and
+    # provenance must be independently validated before production deployment.
+    clf = joblib.load("models/model.pkl")
+    vectorizer = joblib.load("models/vectorizer.pkl")
 
 
 def insert_into_db(
@@ -644,6 +654,26 @@ def yara_scan(file_content, rules):
     if errors:
         return [f"YARA compilation errors: {'; '.join(errors)}"]
     return matches
+
+
+@app.get("/api/agent_download/{version}/{platform}/{architecture}")
+def download_native_agent(request: Request, version: str, platform: str, architecture: str):
+    try:
+        filename, digest, data = native_download.get_artifact(
+            version, platform, architecture, request.headers.get("authorization"),
+        )
+    except native_download.DownloadError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-ShellSweep-SHA256": digest,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @app.get("/api/agent_config")

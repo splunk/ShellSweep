@@ -2,9 +2,9 @@ name: Native agent POC
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['ShellSweepX/agent/**', 'ShellSweepX/native_metadata.py', 'ShellSweepX/native_content.py', 'ShellSweepX/test_native_metadata.py', 'ShellSweepX/test_native_content.py', 'ShellSweepX/run.py', 'ShellSweepX/templates/dashboard.html', '.github/workflows/native-agent.yml', '.github/workflows/shellsweepx-container.yml']
+    paths: ['ShellSweepX/agent/**', 'ShellSweepX/native_metadata.py', 'ShellSweepX/native_content.py', 'ShellSweepX/native_download.py', 'ShellSweepX/test_native_download.py', 'ShellSweepX/test_native_metadata.py', 'ShellSweepX/test_native_content.py', 'ShellSweepX/run.py', 'ShellSweepX/templates/dashboard.html', '.github/workflows/native-agent.yml', '.github/workflows/shellsweepx-container.yml']
   push:
-    paths: ['ShellSweepX/agent/**', 'ShellSweepX/native_metadata.py', 'ShellSweepX/native_content.py', 'ShellSweepX/test_native_metadata.py', 'ShellSweepX/test_native_content.py', 'ShellSweepX/run.py', 'ShellSweepX/templates/dashboard.html', '.github/workflows/native-agent.yml', '.github/workflows/shellsweepx-container.yml']
+    paths: ['ShellSweepX/agent/**', 'ShellSweepX/native_metadata.py', 'ShellSweepX/native_content.py', 'ShellSweepX/native_download.py', 'ShellSweepX/test_native_download.py', 'ShellSweepX/test_native_metadata.py', 'ShellSweepX/test_native_content.py', 'ShellSweepX/run.py', 'ShellSweepX/templates/dashboard.html', '.github/workflows/native-agent.yml', '.github/workflows/shellsweepx-container.yml']
 permissions:
   contents: read
 jobs:
@@ -77,4 +77,4 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m unittest -v test_native_metadata test_native_content
+      - run: python -m unittest -v test_native_metadata test_native_content test_native_download
