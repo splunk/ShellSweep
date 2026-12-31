@@ -85,3 +85,8 @@ python train_model.py --corpus-root APPROVED_LOCAL_CORPUS --manifest reviewed-ma
 ```
 
 Use the same locked runtime as the target deployment (ideally the isolated Linux container) and an independently approved corpus. `--fixture-only` marks a toy model that the deployment loader refuses. After reviewing validation quality and artifact provenance, an administrator may mount a candidate directory read-only and configure `SHELLSWEEP_MODEL_DIR` and `SHELLSWEEP_MODEL_MANIFEST_SHA256` to its independently approved manifest digest. The loader verifies exact dependency/Python versions, artifact SHA-256 values, and rejects fixture models before any deserialization. Neither checksums nor this option establish trust in an externally sourced pickle. Verify that the model was generated in your own controlled environment. Legacy model behavior is unchanged when the new directory is not configured; it remains a separate release gate.
+
+
+### Preparing agent downloads
+
+The native CI packages the six preview binaries into a single `verified-agent-download-bundle` artifact. The bundle includes the immutable commit-qualified version directory and a `manifest.json` matching the server's required platform/hash catalog. Extract it into an administrator-controlled read-only directory and configure the download route using that directory, its independently reviewed manifest JSON, a dedicated token and TLS-protected ingress. The PowerShell command above is a download-only example; substitute the exact version listed in the verified bundle. No public release, background execution or installer is created by CI.

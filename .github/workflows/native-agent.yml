@@ -78,3 +78,24 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m unittest -v test_native_metadata test_native_content test_native_download
+
+  package-download-bundle:
+    runs-on: ubuntu-latest
+    needs: cross-build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shellsweep-agent-*
+          path: staging
+          merge-multiple: false
+      - name: Verify checksums and prepare immutable server bundle
+        run: python3 ShellSweepX/agent/package_agent_artifacts.py --source staging --output download-bundle --version "0.1.0-poc.${GITHUB_SHA:0:12}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-agent-download-bundle
+          path: download-bundle/
+          if-no-files-found: error
+          retention-days: 7
