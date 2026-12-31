@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+secret.key
+settings.json
+shell_sweep_ml.db*
+*.log
+__pycache__
+**/__pycache__
+.pytest_cache
+.venv
