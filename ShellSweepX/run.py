@@ -81,7 +81,22 @@ def init_db():
 app = FastAPI()
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
+# Astro-built server templates retain the original Jinja forms and same-origin actions.
+# They are never served by the public static mount. Classic templates remain the fallback.
+astro_root = Path(__file__).resolve().parent / "ui"
+astro_dist = astro_root / "dist"
+astro_templates = astro_root / "server-templates"
+astro_views = ("analysis.html", "agents.html", "settings.html")
+
+
+def workspace_template_dirs(root=astro_root):
+    generated = root / "server-templates"
+    if (root / "dist" / "index.html").is_file() and all((generated / view).is_file() for view in astro_views):
+        return [str(generated), "templates"]
+    return "templates"
+
+
+templates = Jinja2Templates(directory=workspace_template_dirs())
 
 SECRET_KEY_FILE = "secret.key"
 
@@ -1070,7 +1085,6 @@ async def astro_summary():
     }, headers={"Cache-Control": "no-store"})
 
 
-astro_dist = Path(__file__).resolve().parent / "ui" / "dist"
 if (astro_dist / "index.html").is_file():
     app.mount("/ui", StaticFiles(directory=astro_dist, html=True), name="astro_console")
 

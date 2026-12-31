@@ -65,6 +65,25 @@ class AstroUI(unittest.TestCase):
                         self.assertEqual(asset_status,200,asset)
                         self.assertTrue(asset_body,asset)
 
+                    # Generated templates retain existing controls but are never public assets.
+                    for key, markers in {"analysis": (b"upload-form", b"search-form", b"triageWithAI"), "agents": (b"agent-table", b"config-form", b"agents.js"), "settings": (b"gpt_api_key", b"claude_api_key", b"yara-rules-list")}.items():
+                        status, body = call("/"+key)
+                        self.assertEqual(status,200,key)
+                        self.assertIn(('data-astro-workspace="'+key+'"').encode(),body)
+                        self.assertNotIn(b'{{ settings.',body)
+                        for marker in markers:
+                            self.assertIn(marker,body)
+                        status,_=call("/ui/server-template/"+key+"/")
+                        self.assertEqual(status,404,key)
+                    self.assertEqual(server.workspace_template_dirs(Path(temp)/"missing-ui"), "templates")
+                    # No credentials are baked into a public asset. Server-rendered settings
+                    # stay behind the same existing route, with a harmless test-only value.
+                    server.save_settings(server.Settings(gpt_api_key="synthetic-test-only-key"))
+                    status,body=call("/settings")
+                    self.assertEqual(status,200)
+                    self.assertIn(b"synthetic-test-only-key",body)
+                    status,body=call("/ui/")
+                    self.assertNotIn(b"synthetic-test-only-key",body)
                     for path in ("/","/analysis","/agents","/settings","/api/chart_data","/api/recent_detections","/api/agents"):
                         status,_=call(path)
                         self.assertEqual(status,200,path)

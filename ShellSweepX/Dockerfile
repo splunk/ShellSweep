@@ -18,7 +18,8 @@ ENV ASTRO_TELEMETRY_DISABLED=1
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci
-COPY ui/astro.config.mjs ui/verify.mjs ./
+COPY ui/astro.config.mjs ui/verify.mjs ui/prepare-templates.mjs ./
+COPY templates /templates
 COPY ui/src ./src
 RUN --network=none npm run build && npm run verify
 
@@ -37,6 +38,7 @@ COPY requirements.lock.txt ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock.txt
 COPY --chown=app:app . .
 COPY --from=astro-ui-build --chown=app:app /ui/dist /app/ui/dist
+COPY --from=astro-ui-build --chown=app:app /ui/server-templates /app/ui/server-templates
 COPY --from=legacy-model-export --chown=app:app /export/legacy.json /tmp/legacy.json
 USER app
 # Preserve the original vocabulary, IDF and learned weights, but write artifacts in the
