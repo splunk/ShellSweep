@@ -1,0 +1,33 @@
+name: ShellSweepX container smoke
+on:
+  push:
+    paths:
+      - 'ShellSweepX/Dockerfile'
+      - 'ShellSweepX/requirements*.txt'
+      - '.github/workflows/shellsweepx-container.yml'
+  pull_request:
+    paths:
+      - 'ShellSweepX/Dockerfile'
+      - 'ShellSweepX/requirements*.txt'
+      - '.github/workflows/shellsweepx-container.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  container:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build hash-verified container
+        run: docker build -t shellsweepx-ci:local ShellSweepX
+      - name: Verify runtime imports and non-root working directory
+        run: |
+          docker run --rm --network none --entrypoint python shellsweepx-ci:local -c 'import os, pathlib, tempfile, sqlite3, fastapi, uvicorn, yaml, joblib, sklearn, numpy, pandas, yara, cryptography, openai, anthropic; assert os.getuid() != 0; assert pathlib.Path.cwd() == pathlib.Path("/app"); f = tempfile.NamedTemporaryFile(dir="/app"); f.write(b"synthetic fixture"); f.close(); sqlite3.connect(":memory:").close(); print("Runtime imports and non-root writes OK")'
+          docker run --rm --network none --entrypoint python shellsweepx-ci:local -m pip check
