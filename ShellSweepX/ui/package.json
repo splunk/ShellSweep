@@ -1,0 +1,1 @@
+{"name":"shellsweep-console","version":"0.1.0","private":true,"type":"module","engines":{"node":">=22.19.0"},"scripts":{"dev":"astro dev --host 127.0.0.1","build":"astro build","preview":"astro preview --host 127.0.0.1","verify":"node verify.mjs"},"dependencies":{"astro":"7.3.2"}}

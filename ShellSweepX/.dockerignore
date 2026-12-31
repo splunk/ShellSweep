@@ -9,3 +9,6 @@ __pycache__
 **/__pycache__
 .pytest_cache
 .venv
+ui/node_modules
+ui/.astro
+ui/dist

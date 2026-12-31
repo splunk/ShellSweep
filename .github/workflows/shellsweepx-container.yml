@@ -5,6 +5,8 @@ on:
       - 'ShellSweepX/Dockerfile'
       - 'ShellSweepX/.dockerignore'
       - 'ShellSweepX/test_container_smoke.py'
+      - 'ShellSweepX/test_astro_ui.py'
+      - 'ShellSweepX/ui/**'
       - 'ShellSweepX/migration/**'
       - 'ShellSweepX/test_native_binary_e2e.py'
       - 'ShellSweepX/agent/**'
@@ -22,6 +24,8 @@ on:
       - 'ShellSweepX/Dockerfile'
       - 'ShellSweepX/.dockerignore'
       - 'ShellSweepX/test_container_smoke.py'
+      - 'ShellSweepX/test_astro_ui.py'
+      - 'ShellSweepX/ui/**'
       - 'ShellSweepX/migration/**'
       - 'ShellSweepX/test_native_binary_e2e.py'
       - 'ShellSweepX/agent/**'
@@ -68,6 +72,11 @@ jobs:
 
       - name: Verify server startup and routes with synthetic fixture and stub model
         run: docker run --rm --network none --entrypoint python shellsweepx-ci:local -m unittest -v test_container_smoke
+
+      - name: Verify baked Astro UI, static assets and aggregate APIs (no Node runtime)
+        run: |
+          docker run --rm --network none --entrypoint python shellsweepx-ci:local -c 'import os,pathlib,shutil; assert os.getuid()!=0; assert shutil.which("node") is None; assert shutil.which("npm") is None; assert pathlib.Path("/app/ui/dist/index.html").is_file(); assert not pathlib.Path("/app/ui/node_modules").exists(); print("Baked Astro assets verified; no Node runtime")'
+          docker run --rm --network none --entrypoint python shellsweepx-ci:local -m unittest -v test_astro_ui
 
       - name: Native Go to server end-to-end HTTPS integration
         run: docker run --rm --network none -v "$RUNNER_TEMP/shellsweep-agent:/tmp/shellsweep-agent:ro" -e SHELLSWEEP_TEST_AGENT_BINARY=/tmp/shellsweep-agent --entrypoint python shellsweepx-ci:local -m unittest -v test_native_binary_e2e

@@ -12,6 +12,16 @@ USER 65534:65534
 # Hash-check before deserialization; no network, credentials or input files besides the committed model.
 RUN --network=none python /export.py > /export/legacy.json
 
+# Build-only Astro stage: the pinned multi-platform Node image never enters runtime.
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS astro-ui-build
+ENV ASTRO_TELEMETRY_DISABLED=1
+WORKDIR /ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci
+COPY ui/astro.config.mjs ui/verify.mjs ./
+COPY ui/src ./src
+RUN --network=none npm run build && npm run verify
+
 FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -26,6 +36,7 @@ RUN groupadd --system app \
 COPY requirements.lock.txt ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock.txt
 COPY --chown=app:app . .
+COPY --from=astro-ui-build --chown=app:app /ui/dist /app/ui/dist
 COPY --from=legacy-model-export --chown=app:app /export/legacy.json /tmp/legacy.json
 USER app
 # Preserve the original vocabulary, IDF and learned weights, but write artifacts in the

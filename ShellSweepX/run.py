@@ -1079,5 +1079,29 @@ async def get_chart_data():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# Optional read-only Astro console. The classic routes remain canonical and unchanged.
+@app.get("/ui/summary")
+async def astro_summary():
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM findings")
+        scanned = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM findings WHERE result = 'Webshell detected'")
+        detected = cursor.fetchone()[0]
+        candidates = native_metadata.count_metadata(conn)
+    return JSONResponse({
+        "files_scanned": scanned,
+        "webshells_detected": detected,
+        "detection_rate": round(detected / scanned * 100, 2) if scanned else 0,
+        "active_agents": get_active_agent_count(),
+        "metadata_candidates": candidates,
+    }, headers={"Cache-Control": "no-store"})
+
+
+astro_dist = Path(__file__).resolve().parent / "ui" / "dist"
+if (astro_dist / "index.html").is_file():
+    app.mount("/ui", StaticFiles(directory=astro_dist, html=True), name="astro_console")
+
+
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8080)
