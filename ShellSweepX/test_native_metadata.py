@@ -6,6 +6,7 @@ import base64
 from contextlib import closing
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -87,6 +88,19 @@ class MetadataTest(unittest.TestCase):
                 self.send(data, auth)
         with closing(sqlite3.connect(self.db)) as conn, conn:
             self.assertEqual(native.count_metadata(conn), 0)
+
+    def test_legacy_entropy_includes_unicode_symbols(self):
+        tree = ast.parse(Path(__file__).with_name("run.py").read_text())
+        function = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "calculate_entropy")
+        env = {"math": math}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "entropy_seam", "exec"), env)
+        entropy = env["calculate_entropy"]
+        self.assertEqual(entropy(""), 0)
+        self.assertEqual(entropy("aaaa"), 0)
+        self.assertAlmostEqual(entropy("aabb"), 1)
+        self.assertAlmostEqual(entropy("aabb😀😀"), math.log2(3))
+        self.assertAlmostEqual(entropy("😀🚀"), 1)
 
     def test_route_seam_and_legacy_behavior(self):
         # Extract only exact route functions from run.py; do not import or
