@@ -10,10 +10,11 @@ requests
 numpy
 scikit-learn
 pandas
-requests
 cryptography
 openai
 yara-python
 anthropic
 websockets
 wsproto
+joblib
+PyYAML
